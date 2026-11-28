@@ -17,7 +17,7 @@ use gage::{
 pub const SCANNER = #{
     name: "general",
     description: "General findings",
-    version: "1.0.0",
+    version: "0.1.0",
     api: 1,
     tasks: #{
         scan_sessions: #{

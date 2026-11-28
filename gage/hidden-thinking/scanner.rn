@@ -6,7 +6,7 @@ const CHECK_SESSIONS_KEY = ("hidden-thinking", "check-sessions", 1);
 pub const SCANNER = #{
     name: "hidden-thinking",
     description: "Detect sessions where model thinking is hidden",
-    version: "1.0.0",
+    version: "0.1.0",
     api: 1,
     tasks: #{
         attach_config: #{ attaches: ["claude-config"] },

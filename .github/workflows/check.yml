@@ -1,0 +1,57 @@
+# Compile the scanners and run their tests with Gage on each pull
+# request and on each push to main. The test runner is in the Gage
+# repository, so this run checks out Gage beside the scanners.
+
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels the run in progress
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          path: gage-scanners
+          persist-credentials: false
+
+      - name: Checkout Gage
+        uses: actions/checkout@v6
+        with:
+          repository: gageml/gage
+          path: gage
+          persist-credentials: false
+
+      - name: Rust
+        # With no arguments, installs the toolchain Gage's
+        # rust-toolchain.toml names
+        working-directory: gage
+        run: rustup toolchain install
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gage
+
+      - name: Test
+        # gage-scan compiles each scanner and runs its tests.
+        # gage-runtime checks that each scanner compiles from the
+        # files Gage stores as its source.
+        working-directory: gage
+        run: cargo test --locked -p gage-scan -p gage-runtime
+        env:
+          GAGE_SCANNER_TESTS: ${{ github.workspace }}/gage-scanners

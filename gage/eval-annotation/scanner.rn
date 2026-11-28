@@ -17,7 +17,7 @@ use gage::{AgentRunner, Progress, Template, call_agent};
 pub const SCANNER = #{
     name: "eval-annotation",
     description: "Annotate sessions with open codes for error analysis",
-    version: "1.0.0",
+    version: "0.1.0",
     api: 1,
     hidden: true,
     groups: ["eval"],

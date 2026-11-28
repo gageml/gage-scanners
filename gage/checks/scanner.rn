@@ -21,7 +21,7 @@ use gage::{
 pub const SCANNER = #{
     name: "checks",
     description: "Session checks made in one agent call per session",
-    version: "1.0.0",
+    version: "0.1.0",
     api: 1,
     params: #{
         checks: #{
