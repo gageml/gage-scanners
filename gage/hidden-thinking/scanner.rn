@@ -65,9 +65,11 @@ pub async fn check_sessions() {
         let empty = msg.text == "";
         let note = write_note("empty-thinking", empty)
             .target(Target::session_line(session_id, msg.line))
-            .metadata(
-                #{ msg_timestamp: msg.timestamp, model: msg.model(), config },
-            )
+            .metadata(#{
+                msg_timestamp: msg.timestamp.to_rfc3339(),
+                model: msg.model().unwrap_or(json::Null),
+                config,
+            })
             .await?;
         if empty {
             write_issue(
