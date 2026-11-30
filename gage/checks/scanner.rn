@@ -334,7 +334,9 @@ pub async fn write_summary(inputs) {
 /// the scan that wrote them.
 pub async fn scan_sessions() {
     let selected = select_checks(params().checks)?;
-    let frame = Template::new(include_str!("scan-session-prompt.md.j2"))?;
+    let frame = Template::new(include_str!(
+        "scan-session-prompt.md.j2"
+    ))?;
 
     let sessions = scan().sessions().await;
     let progress = Progress::new(sessions.len());
@@ -415,7 +417,9 @@ async fn check_applies(check, s) {
     match check.when {
         "min-text" => has_min_text(s).await,
         "file-writes" => wrote_files(s).await,
-        when => Err(format!("check `{}`: unknown condition `{when}`", check.name)),
+        when => Err(
+            format!("check `{}`: unknown condition `{when}`", check.name),
+        ),
     }
 }
 
@@ -539,7 +543,10 @@ fn finding_tool(check_names) {
 pub async fn write_finding(inputs) {
     let check = match checks().iter().find(|c| c.name == inputs.check) {
         Some(check) => check,
-        None => return Ok(format!("error: unknown check `{}`", inputs.check)),
+        None => return Ok(format!(
+            "error: unknown check `{}`",
+            inputs.check
+        )),
     };
     let lines = inputs.get("lines").unwrap_or("");
     let note = write_note(check.note, inputs.description)
@@ -581,7 +588,9 @@ fn select_checks_rejects_an_empty_selection() {
 
 #[test]
 fn render_prompt_holds_each_applied_check_once() {
-    let frame = Template::new(include_str!("scan-session-prompt.md.j2"))
+    let frame = Template::new(include_str!(
+        "scan-session-prompt.md.j2"
+    ))
         .unwrap();
     let selected = select_checks(["general", "code-review"]).unwrap();
     let prompt = render_prompt(frame, "s1", selected, []).unwrap();
