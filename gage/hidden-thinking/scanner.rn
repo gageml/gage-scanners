@@ -6,8 +6,8 @@ const CHECK_SESSIONS_KEY = ("hidden-thinking", "check-sessions", 1);
 pub const SCANNER = #{
     name: "hidden-thinking",
     description: "Detect sessions where model thinking is hidden",
-    version: "0.1.0",
-    api: 1,
+    version: "0.1.1",
+    api: 2,
     tasks: #{
         attach_config: #{ attaches: ["claude-config"] },
         check_sessions: #{
@@ -75,7 +75,7 @@ pub async fn check_sessions() {
                 "Thinking blocks hidden in recent session",
                 include_str!("issue-description.md"),
             )
-            .key("hidden-thinking")
+            .replace()
             .evidence(note)
             .await?;
         }

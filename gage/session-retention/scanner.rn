@@ -3,8 +3,8 @@ use gage::{Fail, Files, attach, scan, write_issue};
 pub const SCANNER = #{
     name: "session-retention",
     description: "Unset session retention policy",
-    version: "0.1.0",
-    api: 1,
+    version: "0.1.1",
+    api: 2,
     tasks: #{
         attach_config: #{ attaches: ["claude-config"] },
         check_config: #{
@@ -35,7 +35,6 @@ pub async fn check_config() {
             "Unset session retention policy",
             include_str!("issue.md"),
         )
-        .key("session-retention")
         .once()
         .await?;
     }

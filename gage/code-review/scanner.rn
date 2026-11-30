@@ -20,8 +20,8 @@ use gage::{
 pub const SCANNER = #{
     name: "code-review",
     description: "Code quality and project rule violations",
-    version: "0.1.0",
-    api: 1,
+    version: "0.1.1",
+    api: 2,
     tasks: #{
         attach_project_files: #{
             attaches: ["project-rule-files", "project-stack-files"],

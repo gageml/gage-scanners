@@ -12,8 +12,8 @@ use gage::{
 pub const SCANNER = #{
     name: "findings",
     description: "Issues across findings",
-    version: "0.1.0",
-    api: 1,
+    version: "0.1.1",
+    api: 2,
     params: #{ instructions: "Additional instructions for reporting issues." },
     tasks: #{
         review_findings: #{
