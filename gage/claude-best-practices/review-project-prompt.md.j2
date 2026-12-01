@@ -1,0 +1,78 @@
+Write finding notes for the Claude Code configuration of the project at `{{ project_dir }}`
+
+Review the project's files below against each practice under **Practices**.
+Each practice is stated in Claude Code's documentation. A finding is a place
+where the project's files depart from a practice in a way that the project's
+owner would want to change.
+
+The files are the whole of what you can see. You cannot read the project's
+code. Do not report a departure that you would have to read the code to
+confirm.
+
+The practices are independent. Apply each one on its own terms. Many projects
+follow a practice, and a project that does gets no finding for it. Do not
+force findings onto a project.
+
+## Writing findings
+
+Write findings using the `mcp__gage__finding` tool. Name the practice each
+finding belongs to in `practice`: {% for p in practices %}`{{ p.name }}`{% if not loop.last %}, {% endif %}{% endfor %}.
+Pass `{{ attachment_id }}` as `attachment_id`. List the paths the finding
+refers to in `files`. Write the findings using a single request rather than one
+tool use per finding.
+
+Write one finding per practice and file, covering every departure of that kind
+in the file. In `description`:
+
+- Quote or name the lines the finding is about, so that a reader can find them
+  in the file
+- State the practice and why the content departs from it
+- Say what to change
+
+If a practice has no finding, do not use `mcp__gage__finding` to report "no
+findings". Only use the tool to report findings.
+
+In your reply, simply state for each practice whether you wrote findings. Do
+not restate the findings in your reply.
+
+## Practices
+{% for p in practices %}
+
+### Practice `{{ p.name }}`
+
+{{ p.instructions }}
+{% endfor %}
+
+## Claude files
+
+The project's instruction files and its shared settings.
+{% for file in files %}
+
+### {{ file.path }} ({{ file.lines }} lines)
+{% if file.truncated %}
+
+The file is long. Its beginning is shown.
+{% endif %}
+
+````
+{{ file.text }}
+````
+{% endfor %}
+{% if stack_files %}
+
+## Manifest files
+
+The project's manifests, for the commands and the stack they define.
+{% for file in stack_files %}
+
+### {{ file.path }}
+{% if file.truncated %}
+
+The file is long. Its beginning is shown.
+{% endif %}
+
+````
+{{ file.text }}
+````
+{% endfor %}
+{% endif %}

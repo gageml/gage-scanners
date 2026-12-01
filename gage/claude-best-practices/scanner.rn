@@ -1,0 +1,1198 @@
+use gage::{
+    AgentRunner,
+    Files,
+    Input,
+    Mark,
+    Progress,
+    Template,
+    Tool,
+    attach,
+    call_agent,
+    carry_forward_notes,
+    dataset,
+    params,
+    scan,
+    watermark,
+    write_note,
+};
+
+pub const SCANNER = #{
+    name: "claude-best-practices",
+    description: "Claude Code project config that departs from documented practices",
+    version: "0.1.0",
+    api: 2,
+    params: #{
+        practices: #{
+            value: [
+                "claude-md-size",
+                "local-memory-ignored",
+                "claudeignore",
+                "settings-json",
+                "auto-mode-scope",
+                "broad-allow-rules",
+                "secret-deny-rules",
+                "discoverable-content",
+                "emphasis",
+                "verification-commands",
+                "scoped-content",
+                "enforced-rules",
+                "side-effect-skills",
+                "conflicting-instructions",
+            ],
+            description: "Practices to check each project against",
+        },
+    },
+    tasks: #{
+        attach_project_files: #{
+            attaches: [
+                "project-claude-files",
+                "project-stack-files",
+                "claude-config",
+            ],
+        },
+        check_projects: #{
+            attachments: #{ wants: ["project-claude-files", "claude-config"] },
+            notes: #{
+                writes: #{
+                    "claude-best-practices[finding]": include_str!(
+                        "finding-note-doc.md"
+                    ),
+                },
+            },
+        },
+        review_projects: #{
+            attachments: #{
+                wants: ["project-claude-files", "project-stack-files"],
+            },
+            notes: #{
+                writes: #{
+                    "claude-best-practices[finding]": include_str!(
+                        "finding-note-doc.md"
+                    ),
+                },
+            },
+        },
+    },
+};
+
+const NOTE = "claude-best-practices[finding]";
+
+const CLAUDE_FILES = "project-claude-files";
+const STACK_FILES = "project-stack-files";
+const USER_CONFIG = "claude-config";
+
+const MEMORY_FILES = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+const SHARED_SETTINGS = ".claude/settings.json";
+const LOCAL_SETTINGS = ".claude/settings.local.json";
+const PROJECT_SETTINGS = [SHARED_SETTINGS, LOCAL_SETTINGS];
+const USER_SETTINGS = ["settings.json", "settings.local.json"];
+
+/// The practices, in the order they appear in a prompt. A `rule`
+/// practice is checked by this scanner's own code. A `review`
+/// practice is judged by an agent that reads the project's files, and
+/// its `instructions` say what departs from the practice.
+fn practices() {
+    [
+        #{ name: "claude-md-size", by: "rule" },
+        #{ name: "local-memory-ignored", by: "rule" },
+        #{ name: "claudeignore", by: "rule" },
+        #{ name: "settings-json", by: "rule" },
+        #{ name: "auto-mode-scope", by: "rule" },
+        #{ name: "broad-allow-rules", by: "rule" },
+        #{ name: "secret-deny-rules", by: "rule" },
+        #{
+            name: "discoverable-content",
+            by: "review",
+            instructions: "An instruction file holds only what Claude cannot \
+                find by reading the repository, or would otherwise spend time \
+                rediscovering every session. Report content that restates what \
+                the code, the manifests, or the directory layout already show, \
+                such as a description of the stack or a list of dependencies.",
+        },
+        #{
+            name: "emphasis",
+            by: "review",
+            instructions: "Current models follow a plainly worded line. \
+                Emphasis such as IMPORTANT, capitalized NEVER or MUST, or \
+                repeated warnings makes Claude over-apply a rule. Report an \
+                instruction file that leans on emphasis. One emphasized line \
+                is not a finding.",
+        },
+        #{
+            name: "verification-commands",
+            by: "review",
+            instructions: "The instruction files say how to confirm work in \
+                the repository: the exact test, typecheck, and lint commands, \
+                and how to run a single test file. Report a project whose \
+                manifests define such commands while its instruction files \
+                leave them out. A command Claude would find at once in a \
+                manifest script of the conventional name is not a finding.",
+        },
+        #{
+            name: "scoped-content",
+            by: "review",
+            instructions: "CLAUDE.md holds facts Claude should have in every \
+                session. A multi-step procedure belongs in a skill, and an \
+                entry that matters for one part of the codebase belongs in a \
+                rule under `.claude/rules/` with `paths` frontmatter. Report \
+                CLAUDE.md content of either kind.",
+        },
+        #{
+            name: "enforced-rules",
+            by: "review",
+            instructions: "CLAUDE.md is context, not enforced configuration. \
+                What has to happen every time, or must never happen, belongs \
+                in a hook or a permission deny rule. Report an instruction \
+                that guards something costly or irreversible, such as exposing \
+                secrets or editing protected files, when the project's \
+                settings have no hook or deny rule that enforces it.",
+        },
+        #{
+            name: "side-effect-skills",
+            by: "review",
+            instructions: "A skill whose workflow has side effects, such as \
+                cutting a release or deploying, sets \
+                `disable-model-invocation: true` in its frontmatter so that \
+                only the user starts it. Report a skill with side effects that \
+                leaves the field out.",
+        },
+        #{
+            name: "conflicting-instructions",
+            by: "review",
+            instructions: "Instruction files agree with each other and with \
+                the project's settings. Report instructions that contradict \
+                each other, and instructions that name a file, command, or \
+                setting that the files below show does not exist.",
+        },
+    ]
+}
+
+/// The files a project is checked from. `.gitignore` and
+/// `.claudeignore` are read by rule practices only.
+const CLAUDE_FILE_PATTERNS = [
+    "CLAUDE.md",
+    ".claude/CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude/rules/**/*.md",
+    ".claude/skills/**/SKILL.md",
+    ".claude/commands/**/*.md",
+    ".claude/agents/**/*.md",
+    ".gitignore",
+    ".claudeignore",
+];
+
+const STACK_FILE_PATTERNS = [
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "Gemfile",
+    "pom.xml",
+    "build.gradle",
+    "mix.exs",
+    "deno.json",
+    "composer.json",
+    "requirements.txt",
+    "justfile",
+    "Makefile",
+];
+
+pub async fn attach_project_files() {
+    attach(Files::include(USER_SETTINGS).root("~/.claude"))
+        .name(USER_CONFIG)
+        .await?;
+    for (dir, sessions) in sessions_by_project().await {
+        match attach_project(dir, sessions).await {
+            Ok(()) => {}
+            Err(e) => log::warn!("skip project {dir}: {e:?}"),
+        }
+    }
+}
+
+async fn attach_project(dir, sessions) {
+    attach(Files::include(CLAUDE_FILE_PATTERNS).root(dir))
+        .name(CLAUDE_FILES)
+        .targets(sessions)
+        .await?;
+    attach(Files::include(STACK_FILE_PATTERNS).root(dir))
+        .name(STACK_FILES)
+        .targets(sessions)
+        .await?;
+}
+
+async fn sessions_by_project() {
+    dataset()
+        .sessions()
+        .native()
+        .await
+        .iter()
+        .filter_map(session_project_dir)
+        .fold(#{}, acc_project_dir)
+}
+
+fn session_project_dir((s, native_result)) {
+    match native_result {
+        Ok(n) => n.project_dir.map(|dir| (s, dir)),
+        Err(e) => {
+            log::error!(
+                "error reading native session for {}: {e:?}",
+                s.id
+            );
+            None
+        }
+    }
+}
+
+fn acc_project_dir(acc, (s, project_dir)) {
+    if let Some(sessions) = acc.get(project_dir) {
+        sessions.push(s);
+    } else {
+        acc.insert(project_dir, [s]);
+    }
+    acc
+}
+
+const CHECK_PROJECTS_KEY = ("claude-best-practices", "check-projects", 1);
+
+/// Check each project against the selected rule practices.
+///
+/// A project whose files have not changed since the last run keeps
+/// the findings that run wrote.
+pub async fn check_projects() {
+    let selected = select_practices(params().practices, "rule")?;
+    carry_forward_notes(CHECK_PROJECTS_KEY).await?;
+
+    let user_settings = read_user_settings().await?;
+    let attachments = scan()
+        .attachments()
+        .name(CLAUDE_FILES)
+        .unseen(CHECK_PROJECTS_KEY)
+        .await?;
+    for a in attachments {
+        let files = read_files(a).await?;
+        let findings = check_files(files, user_settings, selected);
+        log::info!("project {}: {} findings", a.root, findings.len());
+        for f in findings {
+            write_finding_note(a, f, CHECK_PROJECTS_KEY).await?;
+        }
+        watermark(Mark::attachment(a), CHECK_PROJECTS_KEY).await?;
+    }
+}
+
+/// Write a finding about the project whose Claude files `a` holds.
+/// The note opens with the project directory, which the attachment
+/// records and a reader of the note cannot query.
+async fn write_finding_note(a, f, carry_key) {
+    write_note(NOTE, format!("Project `{}`\n\n{}", a.root, f.description))
+        .target(a)
+        .metadata(
+            #{ practice: f.practice, files: f.files, project_dir: a.root },
+        )
+        .carry_forward(carry_key)
+        .await
+}
+
+/// The practices named in `names` that are checked `by` the given
+/// means, in definition order. An unknown name or an empty selection
+/// is an error. A selection with no practice of the given means is an
+/// empty list.
+fn select_practices(names, by) {
+    let all = practices();
+    for name in names {
+        if !all.iter().any(|p| p.name == name) {
+            return Err(format!("unknown practice `{name}`"));
+        }
+    }
+    if names.is_empty() {
+        return Err("no practices selected");
+    }
+    Ok(
+        all
+            .iter()
+            .filter(|p| p.by == by && names.iter().any(|name| name == p.name))
+            .collect::<Vec>(),
+    )
+}
+
+/// The user's settings files as text by file name, for the deny
+/// rules a project inherits from them.
+async fn read_user_settings() {
+    match scan().attachments().name(USER_CONFIG).await?.next() {
+        Some(a) => read_files(a).await,
+        None => Ok(#{}),
+    }
+}
+
+/// An attachment's files as text by path. A file that is not UTF-8 is
+/// left out.
+async fn read_files(a) {
+    let files = #{};
+    for path in a.files().await {
+        let f = a.file(path).await.unwrap();
+        match f.text() {
+            Ok(text) => {
+                files.insert(path, text);
+            }
+            Err(e) => log::warn!("skip {path}: {e:?}"),
+        }
+    }
+    Ok(files)
+}
+
+/// The findings for one project's files under the selected rule
+/// practices.
+fn check_files(files, user_settings, selected) {
+    let findings = [];
+    for p in selected {
+        let found = match p.name {
+            "claude-md-size" => claude_md_size(files),
+            "local-memory-ignored" => local_memory_ignored(files),
+            "claudeignore" => claudeignore(files),
+            "settings-json" => settings_json(files),
+            "auto-mode-scope" => auto_mode_scope(files),
+            "broad-allow-rules" => broad_allow_rules(files),
+            "secret-deny-rules" => secret_deny_rules(files, user_settings),
+            _ => [],
+        };
+        findings.extend(found);
+    }
+    findings
+}
+
+fn finding(practice, files, description) {
+    #{ practice, files, description }
+}
+
+const CLAUDE_MD_MAX_LINES = 200;
+
+fn claude_md_size(files) {
+    let findings = [];
+    for path in MEMORY_FILES {
+        if let Some(text) = files.get(path) {
+            let lines = line_count(text);
+            if lines > CLAUDE_MD_MAX_LINES {
+                findings.push(
+                    finding(
+                        "claude-md-size",
+                        [path],
+                        format!(
+                            "`{path}` is {lines} lines. Claude Code's memory \
+                             documentation gives a target of under \
+                             {CLAUDE_MD_MAX_LINES} lines per CLAUDE.md file: a \
+                             longer file consumes more context in every \
+                             session and reduces adherence. Content for one \
+                             part of the codebase can move to a rule under \
+                             `.claude/rules/` with `paths` frontmatter, and a \
+                             multi-step procedure to a skill."
+                        ),
+                    ),
+                );
+            }
+        }
+    }
+    findings
+}
+
+fn line_count(text) {
+    let lines = text.split("\n").collect::<Vec>();
+    let n = lines.len();
+    if n > 0 && lines[n - 1].is_empty() {
+        n - 1
+    } else {
+        n
+    }
+}
+
+const LOCAL_MEMORY_FILE = "CLAUDE.local.md";
+
+/// Patterns that keep `CLAUDE.local.md` out of Git. A pattern that
+/// covers the file some other way is not recognized.
+const LOCAL_MEMORY_IGNORES = [
+    "CLAUDE.local.md",
+    "CLAUDE.local.*",
+    "*.local.md",
+];
+
+fn local_memory_ignored(files) {
+    if !files.contains_key(LOCAL_MEMORY_FILE) {
+        return [];
+    }
+    let ignored = ignore_patterns(files)
+        .iter()
+        .any(|p| LOCAL_MEMORY_IGNORES.iter().any(|known| known == p));
+    if ignored {
+        return [];
+    }
+    [
+        finding(
+            "local-memory-ignored",
+            [LOCAL_MEMORY_FILE, ".gitignore"],
+            "The project has a `CLAUDE.local.md` and its `.gitignore` has no \
+             entry for the file. `CLAUDE.local.md` holds one person's \
+             instructions for the project, and Claude Code does not keep it \
+             out of Git: its documentation says to add the file to \
+             `.gitignore` so it is not committed. This check reads the \
+             project's `.gitignore` only. An entry in a global excludes file \
+             or in `.git/info/exclude` also covers the file.",
+        ),
+    ]
+}
+
+/// The patterns of the project's `.gitignore`, each without a leading
+/// `/` or `**/`.
+fn ignore_patterns(files) {
+    let patterns = [];
+    if let Some(text) = files.get(".gitignore") {
+        for line in text.split("\n") {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with("#") {
+                continue;
+            }
+            patterns.push(unanchored(line));
+        }
+    }
+    patterns
+}
+
+fn unanchored(pattern) {
+    for prefix in ["**/", "/", "./"] {
+        if let Some(rest) = strip_prefix(pattern, prefix) {
+            return rest;
+        }
+    }
+    pattern
+}
+
+fn strip_prefix(text, prefix) {
+    if text.starts_with(prefix) {
+        text.get(prefix.len()..)
+    } else {
+        None
+    }
+}
+
+fn strip_suffix(text, suffix) {
+    if text.ends_with(suffix) {
+        text.get(..text.len() - suffix.len())
+    } else {
+        None
+    }
+}
+
+fn claudeignore(files) {
+    if !files.contains_key(".claudeignore") {
+        return [];
+    }
+    [
+        finding(
+            "claudeignore",
+            [".claudeignore"],
+            "The project has a `.claudeignore` file. Claude Code does not \
+             read it: its permissions documentation says the file has no \
+             effect and that its entries belong in `Read` deny rules under \
+             `permissions.deny` in the project's settings. The paths the file \
+             lists are not protected.",
+        ),
+    ]
+}
+
+fn settings_json(files) {
+    let findings = [];
+    for path in PROJECT_SETTINGS {
+        if let Some(text) = files.get(path) {
+            if let Err(e) = json::parse(text) {
+                let e = parse_error_text(e);
+                findings.push(
+                    finding(
+                        "settings-json",
+                        [path],
+                        format!(
+                            "`{path}` is not valid JSON ({e}). A Claude Code \
+                             settings file is strict JSON: a `//` comment or \
+                             a trailing comma is a syntax error. The \
+                             permissions and hooks the file declares are not \
+                             in effect as written."
+                        ),
+                    ),
+                );
+            }
+        }
+    }
+    findings
+}
+
+/// The message of a `json::parse` error, which has a debug form
+/// only: `Decode("json::parse: <message>")`.
+fn parse_error_text(e) {
+    let text = format!("{e:?}");
+    let message = strip_prefix(text, "Decode(\"json::parse: ")
+        .and_then(|rest| strip_suffix(rest, "\")"));
+    message.unwrap_or(text)
+}
+
+fn auto_mode_scope(files) {
+    let findings = [];
+    for path in PROJECT_SETTINGS {
+        if let Some(settings) = settings(files, path) {
+            if settings.contains_key("autoMode") {
+                findings.push(
+                    finding(
+                        "auto-mode-scope",
+                        [path],
+                        format!(
+                            "`{path}` has an `autoMode` block. The auto mode \
+                             classifier does not read `autoMode` from project \
+                             settings, in `.claude/settings.json` or \
+                             `.claude/settings.local.json`, so the block has \
+                             no effect. Claude Code reads it from \
+                             `~/.claude/settings.json` and from managed \
+                             settings."
+                        ),
+                    ),
+                );
+            }
+        }
+    }
+    findings
+}
+
+/// The settings object of the file at `path`. `None` when the file is
+/// absent or is not a JSON object.
+fn settings(files, path) {
+    match json::parse(files.get(path)?) {
+        Ok(value) if value is Object => Some(value),
+        _ => None,
+    }
+}
+
+fn broad_allow_rules(files) {
+    let findings = [];
+    for path in PROJECT_SETTINGS {
+        let problems = [];
+        for rule in permission_rules(settings(files, path), "allow") {
+            if let Some(problem) = allow_rule_problem(rule) {
+                problems.push(format!("`{rule}` {problem}"));
+            }
+        }
+        if !problems.is_empty() {
+            findings.push(
+                finding(
+                    "broad-allow-rules",
+                    [path],
+                    format!(
+                        "`{path}` has `permissions.allow` rules that allow \
+                         more than they appear to: {}. A rule for a command \
+                         that runs another command matches whatever follows \
+                         it, so it allows any command. Claude Code's \
+                         permissions documentation gives \
+                         `Bash(devbox run *)`, which matches \
+                         `devbox run rm -rf .`, as the example. Name the \
+                         commands to allow instead.",
+                        problems.join("; "),
+                    ),
+                ),
+            );
+        }
+    }
+    findings
+}
+
+/// The string rules under `permissions.<list>` of a settings object.
+fn permission_rules(settings, list) {
+    let rules = [];
+    if let Some(settings) = settings {
+        if let Some(permissions) = settings.get("permissions") {
+            if permissions is Object {
+                if let Some(values) = permissions.get(list) {
+                    if values is Vec {
+                        for value in values {
+                            if value is String {
+                                rules.push(value);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rules
+}
+
+/// Commands that run the command given as their arguments.
+const RUNNERS = [
+    "npx",
+    "devbox run",
+    "direnv exec",
+    "mise exec",
+    "docker exec",
+    "bash",
+    "bash -c",
+    "sh",
+    "sh -c",
+];
+
+/// What is wrong with an allow rule, as a phrase that follows the
+/// rule in a sentence. `None` for a rule this check has no objection
+/// to.
+fn allow_rule_problem(rule) {
+    if rule == "Bash" || rule == "Bash(*)" {
+        return Some("allows every shell command");
+    }
+    let command = strip_suffix(strip_prefix(rule, "Bash(")?, ")")?;
+    for runner in RUNNERS {
+        for wildcard in [" *", ":*", "*"] {
+            if command == `${runner}${wildcard}` {
+                return Some(
+                    format!(
+                        "allows any command run through `{runner}`"
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(name) = strip_suffix(command, "*") {
+        let bare = !name.is_empty() && !name.contains(" ") && !name.ends_with(
+            ":",
+        );
+        if bare {
+            return Some(
+                format!(
+                    "has no space before `*`, so it matches every command \
+                     whose name starts with `{name}`"
+                ),
+            );
+        }
+    }
+    None
+}
+
+/// Report a project whose `.gitignore` names `.env` files while no
+/// settings file denies reading them. The scan does not attach
+/// `.env` files, so the ignore entry stands in for their presence.
+fn secret_deny_rules(files, user_settings) {
+    let env_ignored = ignore_patterns(files)
+        .iter()
+        .any(|p| p.starts_with(".env"));
+    if !env_ignored {
+        return [];
+    }
+    let deny = [];
+    for path in PROJECT_SETTINGS {
+        deny.extend(permission_rules(settings(files, path), "deny"));
+    }
+    for name in USER_SETTINGS {
+        deny.extend(permission_rules(settings(user_settings, name), "deny"));
+    }
+    if deny.iter().any(|rule| rule.contains(".env")) {
+        return [];
+    }
+    [
+        finding(
+            "secret-deny-rules",
+            [".gitignore", SHARED_SETTINGS],
+            "The project's `.gitignore` lists `.env` files, which says the \
+             project keeps local secrets in them, and no `permissions.deny` \
+             rule in the project's settings or the user's settings covers \
+             them. Claude Code's documentation recommends deny rules such as \
+             `Read(./.env)` and `Read(./.env.*)` to keep Claude from reading \
+             secrets. An instruction in CLAUDE.md does not enforce this. A \
+             `Read` deny rule also stops shell commands that read the file by \
+             name, such as `cat .env`. A project with an `.env.example` to \
+             keep readable names each secret file in its own rule. This check \
+             does not read managed settings.",
+        ),
+    ]
+}
+
+const REVIEW_PROJECTS_KEY = ("claude-best-practices", "review-projects", 1);
+
+/// Submit each project's files to one agent that judges them against
+/// the selected review practices.
+///
+/// A project whose Claude files have not changed since the last run
+/// keeps the findings that run wrote.
+pub async fn review_projects() {
+    let selected = select_practices(params().practices, "review")?;
+    carry_forward_notes(REVIEW_PROJECTS_KEY).await?;
+    if selected.is_empty() {
+        log::info!("no review practices selected");
+        return Ok(());
+    }
+
+    let stack_by_root = #{};
+    for a in scan().attachments().name(STACK_FILES).await? {
+        stack_by_root.insert(a.root, a);
+    }
+    let attachments = scan()
+        .attachments()
+        .name(CLAUDE_FILES)
+        .unseen(REVIEW_PROJECTS_KEY)
+        .await?;
+    let progress = Progress::new(attachments.len());
+
+    // Create one agent for each project with files to review
+    let t = Template::new(include_str!(
+        "review-project-prompt.md.j2"
+    ))?;
+    let names = selected.iter().map(|p| p.name).collect::<Vec>();
+    let agents = AgentRunner::new();
+    for a in attachments {
+        let files = review_files(read_files(a).await?);
+        if !files.iter().any(|f| is_instruction_file(f.path)) {
+            log::info!("project {}: no instruction files", a.root);
+            watermark(Mark::attachment(a), REVIEW_PROJECTS_KEY).await?;
+            progress.tick();
+            continue;
+        }
+        let stack_files = match stack_by_root.get(a.root) {
+            Some(stack) => prompt_files(read_files(stack).await?),
+            None => [],
+        };
+        let prompt = t.render(
+            #{
+                project_dir: a.root,
+                attachment_id: a.id,
+                practices: selected,
+                files,
+                stack_files,
+            },
+        );
+        agents.add(
+            call_agent(prompt)
+                .name("review-project")
+                .tool(finding_tool(names))
+                .model("medium"),
+            a,
+        );
+    }
+
+    // Run agents
+    let results = agents.start();
+    while let Some(next) = results.next().await {
+        match next {
+            Ok((result, a)) => {
+                log::info!(
+                    "agent result: {:?}",
+                    #{
+                        project_dir: a.root,
+                        result: result.text,
+                        metadata: result.metadata(),
+                    },
+                );
+                watermark(Mark::attachment(a), REVIEW_PROJECTS_KEY).await?;
+            }
+            Err(err) => {
+                log::error!("agent error: {err:?}");
+            }
+        }
+        progress.tick();
+    }
+    Ok(())
+}
+
+/// The files an agent reviews, from a project's Claude files: the
+/// instruction files and the shared settings. The local settings are
+/// one person's and can hold secrets, and the ignore files are read
+/// by rule practices only.
+fn review_files(files) {
+    let kept = #{};
+    for (path, text) in files {
+        if is_instruction_file(path) || path == SHARED_SETTINGS {
+            kept.insert(path, text);
+        }
+    }
+    prompt_files(kept)
+}
+
+fn is_instruction_file(path) {
+    path.ends_with(".md")
+}
+
+const PROMPT_FILE_MAX_CHARS = 30000;
+
+/// Files as a prompt renders them, in path order. A long file is cut
+/// at `PROMPT_FILE_MAX_CHARS` and says so, with its full line count.
+fn prompt_files(files) {
+    let paths = files.keys().collect::<Vec>();
+    paths.sort();
+    let out = [];
+    for path in paths {
+        let text = files.get(path).unwrap();
+        let lines = line_count(text);
+        let chars = text.chars().count();
+        if chars > PROMPT_FILE_MAX_CHARS {
+            let head = text
+                .chars()
+                .take(PROMPT_FILE_MAX_CHARS)
+                .collect::<String>();
+            out.push(#{ path, lines, text: head, truncated: true });
+        } else {
+            out.push(#{ path, lines, text, truncated: false });
+        }
+    }
+    out
+}
+
+fn finding_tool(names) {
+    Tool::new("finding", write_finding)
+        .description("Write a finding about the project for one practice")
+        .input(
+            Input::string("practice")
+                .description(
+                    format!(
+                        "The practice the finding belongs to: {}",
+                        names.join(", "),
+                    ),
+                )
+                .required(),
+        )
+        .input(
+            Input::string("description")
+                .description("Finding description")
+                .required(),
+        )
+        .input(
+            Input::string("attachment_id")
+                .description("Attachment ID as directed by the prompt")
+                .required(),
+        )
+        .input(
+            Input::string("files")
+                .description(
+                    "Paths of the files the finding refers to, \
+                     comma-separated (`CLAUDE.md,.claude/settings.json`)",
+                ),
+        )
+}
+
+pub async fn write_finding(inputs) {
+    let known = practices()
+        .iter()
+        .any(|p| p.by == "review" && p.name == inputs.practice);
+    if !known {
+        return Ok(format!(
+            "error: unknown practice `{}`",
+            inputs.practice
+        ));
+    }
+    let attachment = scan()
+        .attachments()
+        .name(CLAUDE_FILES)
+        .await?
+        .find(|a| a.id == inputs.attachment_id);
+    let a = match attachment {
+        Some(a) => a,
+        None => return Ok(
+            format!(
+                "error: unknown attachment `{}`",
+                inputs.attachment_id
+            ),
+        ),
+    };
+    let f = finding(
+        inputs.practice,
+        split_paths(inputs.get("files").unwrap_or("")),
+        inputs.description,
+    );
+    let note = write_finding_note(a, f, REVIEW_PROJECTS_KEY).await?;
+    Ok(format!("Wrote {} finding note {}", inputs.practice, note.id))
+}
+
+fn split_paths(text) {
+    let paths = [];
+    for part in text.split(",") {
+        let path = part.trim();
+        if !path.is_empty() {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+#[test]
+fn practices_param_defaults_to_every_practice() {
+    let names = practices().iter().map(|p| p.name).collect::<Vec>();
+    assert_eq!(SCANNER.params.practices.value, names);
+}
+
+#[test]
+fn select_practices_keeps_definition_order_within_a_means() {
+    let names = select_practices(
+        ["emphasis", "claudeignore", "claude-md-size"],
+        "rule",
+    )
+    .unwrap()
+    .iter()
+    .map(|p| p.name)
+    .collect::<Vec>();
+    assert_eq!(names, ["claude-md-size", "claudeignore"]);
+}
+
+#[test]
+fn select_practices_is_empty_when_no_practice_has_the_means() {
+    assert_eq!(select_practices(["emphasis"], "rule"), Ok([]));
+}
+
+#[test]
+fn select_practices_rejects_an_unknown_name() {
+    assert_eq!(
+        select_practices(["emphasis", "nope"], "review"),
+        Err("unknown practice `nope`"),
+    );
+}
+
+#[test]
+fn select_practices_rejects_an_empty_selection() {
+    assert_eq!(
+        select_practices([], "rule"),
+        Err("no practices selected")
+    );
+}
+
+#[test]
+fn every_review_practice_has_instructions() {
+    for p in practices() {
+        if p.by == "review" {
+            assert!(!p.instructions.is_empty());
+        }
+    }
+}
+
+fn rule_practices() {
+    practices().iter().filter(|p| p.by == "rule").collect::<Vec>()
+}
+
+fn found(files) {
+    check_files(files, #{}, rule_practices())
+        .iter()
+        .map(|f| f.practice)
+        .collect::<Vec>()
+}
+
+fn lines(n) {
+    let text = String::new();
+    for i in 0..n {
+        text.push_str("line\n");
+    }
+    text
+}
+
+#[test]
+fn a_project_with_no_files_has_no_findings() {
+    assert_eq!(found(#{}), []);
+}
+
+#[test]
+fn line_count_ignores_a_trailing_newline() {
+    assert_eq!(line_count(""), 0);
+    assert_eq!(line_count("a"), 1);
+    assert_eq!(line_count("a\n"), 1);
+    assert_eq!(line_count("a\n\nb\n"), 3);
+}
+
+#[test]
+fn claude_md_size_reports_a_file_over_the_target() {
+    assert_eq!(found(#{ "CLAUDE.md": lines(200) }), []);
+    let findings = claude_md_size(#{ ".claude/CLAUDE.md": lines(201) });
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].files, [".claude/CLAUDE.md"]);
+    assert!(findings[0].description.contains("is 201 lines"));
+}
+
+#[test]
+fn local_memory_ignored_reads_the_project_gitignore() {
+    let local = "notes\n";
+    assert_eq!(
+        found(#{ "CLAUDE.local.md": local }),
+        ["local-memory-ignored"],
+    );
+    assert_eq!(
+        found(#{ "CLAUDE.local.md": local, ".gitignore": "target/\n" }),
+        ["local-memory-ignored"],
+    );
+    for entry in ["CLAUDE.local.md", "/CLAUDE.local.md", "**/*.local.md"] {
+        let ignore = `# local\n${entry}\n`;
+        assert_eq!(
+            found(#{ "CLAUDE.local.md": local, ".gitignore": ignore }),
+            [],
+        );
+    }
+    assert_eq!(found(#{ ".gitignore": "target/\n" }), []);
+}
+
+#[test]
+fn claudeignore_reports_the_file() {
+    assert_eq!(
+        found(#{ ".claudeignore": "secrets/\n" }),
+        ["claudeignore"]
+    );
+}
+
+#[test]
+fn settings_json_reports_a_file_that_does_not_parse() {
+    let findings = settings_json(
+        #{
+            ".claude/settings.json": "{ \"permissions\": {}, }",
+            ".claude/settings.local.json": "{}",
+        },
+    );
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].files, [".claude/settings.json"]);
+    assert!(
+        findings[0].description.contains("JSON (trailing comma at line")
+    );
+}
+
+#[test]
+fn auto_mode_scope_reports_project_settings() {
+    let settings = "{ \"autoMode\": { \"environment\": [] } }";
+    assert_eq!(
+        found(#{ ".claude/settings.local.json": settings }),
+        ["auto-mode-scope"],
+    );
+    assert_eq!(
+        found(#{ ".claude/settings.json": "{ \"model\": \"x\" }" }),
+        []
+    );
+    assert_eq!(found(#{ ".claude/settings.json": "[]" }), []);
+}
+
+#[test]
+fn allow_rule_problem_names_runners_and_bare_wildcards() {
+    for rule in [
+        "Bash",
+        "Bash(*)",
+        "Bash(npx *)",
+        "Bash(npx:*)",
+        "Bash(docker exec *)",
+        "Bash(bash -c *)",
+        "Bash(sh *)",
+        "Bash(ls*)",
+    ]
+    {
+        assert!(allow_rule_problem(rule).is_some(), "{rule}");
+    }
+    for rule in [
+        "Bash(npm run test *)",
+        "Bash(npx vitest run *)",
+        "Bash(ls *)",
+        "Bash(ls:*)",
+        "Bash(git status)",
+        "Bash(npm run test*)",
+        "Read(./src/**)",
+        "WebFetch",
+    ]
+    {
+        assert!(allow_rule_problem(rule).is_none(), "{rule}");
+    }
+}
+
+#[test]
+fn broad_allow_rules_reports_each_file_once() {
+    let settings = "{ \"permissions\": { \"allow\": \
+        [\"Bash(npx *)\", \"Bash(cargo test *)\", \"Bash(git*)\", 7] } }";
+    let findings = broad_allow_rules(#{ ".claude/settings.json": settings });
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].description.contains("`Bash(npx *)`"));
+    assert!(findings[0].description.contains("`Bash(git*)`"));
+    assert!(!findings[0].description.contains("cargo test"));
+    assert_eq!(
+        found(#{ ".claude/settings.json": "{ \"permissions\": 1 }" }),
+        [],
+    );
+}
+
+#[test]
+fn secret_deny_rules_reports_ignored_env_files_with_no_deny_rule() {
+    let ignore = "node_modules\n/.env\n.env.*\n";
+    assert_eq!(
+        found(#{ ".gitignore": ignore }),
+        ["secret-deny-rules"]
+    );
+    assert_eq!(found(#{ ".gitignore": "node_modules\n" }), []);
+
+    let allow_only = "{ \"permissions\": { \"allow\": [\"Read(./.env)\"] } }";
+    assert_eq!(
+        found(#{ ".gitignore": ignore, ".claude/settings.json": allow_only }),
+        ["secret-deny-rules"],
+    );
+
+    let deny = "{ \"permissions\": { \"deny\": [\"Read(./.env)\"] } }";
+    assert_eq!(
+        found(#{ ".gitignore": ignore, ".claude/settings.local.json": deny }),
+        [],
+    );
+    let files = #{ ".gitignore": ignore };
+    assert_eq!(
+        secret_deny_rules(files, #{ "settings.json": deny }),
+        []
+    );
+}
+
+#[test]
+fn review_files_keeps_instruction_files_and_shared_settings() {
+    let files = review_files(
+        #{
+            "CLAUDE.md": "a\nb\n",
+            ".claude/skills/ship/SKILL.md": "s",
+            ".claude/settings.json": "{}",
+            ".claude/settings.local.json": "{}",
+            ".gitignore": ".env",
+        },
+    );
+    let paths = files.iter().map(|f| f.path).collect::<Vec>();
+    assert_eq!(
+        paths,
+        [".claude/settings.json", ".claude/skills/ship/SKILL.md", "CLAUDE.md"],
+    );
+    assert_eq!(files[2].lines, 2);
+    assert!(!files[2].truncated);
+}
+
+#[test]
+fn prompt_files_cuts_a_long_file() {
+    let text = lines(PROMPT_FILE_MAX_CHARS);
+    let files = prompt_files(#{ "CLAUDE.md": text });
+    assert!(files[0].truncated);
+    assert_eq!(files[0].text.chars().count(), PROMPT_FILE_MAX_CHARS);
+    assert_eq!(files[0].lines, PROMPT_FILE_MAX_CHARS);
+}
+
+#[test]
+fn split_paths_trims_and_drops_empty_parts() {
+    assert_eq!(split_paths(""), []);
+    assert_eq!(
+        split_paths("CLAUDE.md, .claude/settings.json,"),
+        ["CLAUDE.md", ".claude/settings.json"],
+    );
+}
+
+#[test]
+fn review_prompt_holds_each_practice_and_file() {
+    let t = Template::new(include_str!(
+        "review-project-prompt.md.j2"
+    ))
+        .unwrap();
+    let selected = select_practices(["emphasis", "scoped-content"], "review")
+        .unwrap();
+    let prompt = t.render(
+        #{
+            project_dir: "/work/app",
+            attachment_id: "att1",
+            practices: selected,
+            files: prompt_files(#{ "CLAUDE.md": "Run just check.\n" }),
+            stack_files: prompt_files(#{ "justfile": "check:\n" }),
+        },
+    );
+    assert!(prompt.contains("`/work/app`"));
+    assert!(prompt.contains("`att1`"));
+    assert!(prompt.contains("### Practice `emphasis`"));
+    assert!(prompt.contains("### Practice `scoped-content`"));
+    assert!(!prompt.contains("### Practice `enforced-rules`"));
+    assert!(prompt.contains("### CLAUDE.md (1 lines)"));
+    assert!(prompt.contains("Run just check."));
+    assert!(prompt.contains("### justfile"));
+}
